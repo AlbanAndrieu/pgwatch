@@ -1,3 +1,6 @@
+---
+# Canonical `postgres` service for the nabla-compose main stack (see docker-compose.yml). Other
+# compose files in this repo that ship their own `postgres` are for standalone stacks only.
 services:
   postgres:
     user: postgres
@@ -9,6 +12,9 @@ services:
     # If you want pure PostgreSQL vanilla experience use:
     # image: &pgimage "postgres:latest"
     image: &pgimage postgres-plpython3u:latest
+    restart: unless-stopped
+    networks:
+      - intranet
     container_name: postgres
     command:
       - "-cshared_preload_libraries=pg_stat_statements,pg_qualstats"
@@ -16,14 +22,17 @@ services:
       - "-cpg_stat_statements.track_planning=on"
       - "-ctrack_io_timing=on"
       - "-ctrack_functions=pl"
-      - "-clog_destination=csvlog"
-      - "-clogging_collector=on"
+      - "-clog_destination=csvlog"   
+      - "-clogging_collector=on"         
     ports:
       - "5432:5432"
+    env_file: .env
     environment:
       POSTGRES_HOST_AUTH_METHOD: trust
+      POSTGRES_PASSWORD: standbypass
+      POSTGRES_USER: postgres      
     volumes:
-      - "pgdata:/var/lib/postgresql"
+      # - "pgdata:/var/lib/postgresql"
       - "./bootstrap/init_replication.sh:/docker-entrypoint-initdb.d/init_replication.sh"
       - "./bootstrap/create_role_db.sql:/docker-entrypoint-initdb.d/create_role_db.sql"
     healthcheck:
@@ -31,11 +40,13 @@ services:
       interval: 10s
       timeout: 5s
       retries: 5
-
+      start_period: 30s   # avoids false negatives on primary startup
+    
   postgres-standby:
     user: postgres
     image: *pgimage
     container_name: postgres-standby
+    restart: unless-stopped
     environment:
       POSTGRES_PASSWORD: standbypass
       POSTGRES_USER: postgres
@@ -75,8 +86,20 @@ services:
         # Start PostgreSQL with custom data directory
         exec postgres -D /var/lib/postgresql/standby -c shared_preload_libraries=pg_stat_statements -c pg_stat_statements.track=all -c track_io_timing=on -c track_functions=pl -c log_destination=csvlog -c logging_collector=on
       "
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U postgres -p 5432 -d postgres"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+      start_period: 90s   # <-- critical: gives recovery time before counting failures      
     links:
       - postgres
 
-volumes:
-  pgdata:
+# volumes:                                                                                    │    │
+#   pgdata:
+  
+networks:
+  intranet:
+    external: true
+    name: intranet
+    
